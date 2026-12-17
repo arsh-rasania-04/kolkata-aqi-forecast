@@ -1,4 +1,5 @@
 import numpy as np
+from train import TRAIN_END, VAL_END, ROOT, ensemble_predict
 import torch
 from sklearn.ensemble import HistGradientBoostingRegressor
 
@@ -29,8 +30,11 @@ def main():
     m0, s0 = mean[0], std[0]
     scale = lambda a: apply_scaler(a, mean, std).astype("float32")
 
-    lstm = LSTMForecaster(n_features=Xtr.shape[-1], out_len=OUT_LEN)
-    lstm.load_state_dict(torch.load(ROOT / "models" / "lstm.pt"))
+    models = []
+    for path in sorted((ROOT / "models").glob("final_seed*.pt")):
+        m = LSTMForecaster(n_features=Xtr.shape[-1], out_len=OUT_LEN)
+        m.load_state_dict(torch.load(path))
+        models.append(m)
 
     # one gradient boosting model per horizon, trained on the train split only
     gbm = {}
@@ -43,7 +47,7 @@ def main():
         gbm[h] = m
 
     for name, Xr, ys in [("TEST", Xte, yte)]:
-        lstm_pred = predict(lstm, scale(Xr), m0, s0)
+        lstm_pred = ensemble_predict(models, scale(Xr), m0, s0)
         print(f"\n{name}: horizon | persistence | GBM | LSTM")
         for h in HORIZONS:
             p = np.abs(Xr[:, -1, 0] - ys[:, h - 1]).mean()

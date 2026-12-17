@@ -5,7 +5,7 @@ from features import build_dataset, clean_and_featurize
 FEATURES = [
     "aqi_clean", "temperature_2m", "relative_humidity_2m", "wind_speed_10m",
     "surface_pressure", "precipitation", "hour_sin", "hour_cos",
-    "doy_sin", "doy_cos", "wind_dir_sin", "wind_dir_cos",
+    "wind_dir_sin", "wind_dir_cos",
 ]
 TARGET = "aqi_clean"
 IN_LEN, OUT_LEN = 168, 24   # 7 days of input, 24 hours of output

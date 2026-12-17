@@ -27,23 +27,64 @@ def predict(model, X, mean0, std0, bs=256):
     return np.concatenate(outs) * std0 + mean0  # back to real AQI units
 
 
+def ensemble_predict(models, X, mean0, std0):
+    return np.mean([predict(m, X, mean0, std0) for m in models], axis=0)
+
+
 def persistence_mae(X_raw, y):
     pred = np.repeat(X_raw[:, -1:, 0], OUT_LEN, axis=1)
     return np.abs(pred - y).mean()
+
+
+def train_one(seed, Xtr_s, ytr_s, max_epochs, val=None):
+    """Train one LSTM. If val=(Xva_s, yva, m0, s0) is given, use early stopping
+    and return the best epoch's weights; otherwise train for exactly max_epochs."""
+    torch.manual_seed(seed)
+    np.random.seed(seed)
+    loader = DataLoader(
+        TensorDataset(torch.from_numpy(Xtr_s), torch.from_numpy(ytr_s)),
+        batch_size=BATCH, shuffle=True,
+    )
+    model = LSTMForecaster(n_features=Xtr_s.shape[-1], out_len=OUT_LEN)
+    opt = torch.optim.Adam(model.parameters(), lr=LR, weight_decay=1e-4)
+    loss_fn = nn.L1Loss()
+
+    best_val, best_epoch, bad, best_state = float("inf"), 0, 0, None
+    for epoch in range(1, max_epochs + 1):
+        model.train()
+        for xb, yb in loader:
+            opt.zero_grad()
+            loss = loss_fn(model(xb), yb)
+            loss.backward()
+            nn.utils.clip_grad_norm_(model.parameters(), 1.0)
+            opt.step()
+
+        if val is not None:
+            Xva_s, yva, m0, s0 = val
+            val_mae = np.abs(predict(model, Xva_s, m0, s0) - yva).mean()
+            if val_mae < best_val:
+                best_val, best_epoch, bad = val_mae, epoch, 0
+                best_state = {k: v.clone() for k, v in model.state_dict().items()}
+            else:
+                bad += 1
+                if bad >= PATIENCE:
+                    break
+
+    if val is not None:
+        model.load_state_dict(best_state)
+    return model, best_epoch
 
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--mode", choices=["tune", "final"], default="tune")
     ap.add_argument("--epochs", type=int, default=None,
-                    help="fixed epoch count for final mode (best epoch from tune)")
+                    help="fixed epoch count for final mode (median best epoch from tune)")
+    ap.add_argument("--seeds", type=int, default=5)
     args = ap.parse_args()
     tuning = args.mode == "tune"
     if not tuning and args.epochs is None:
-        raise SystemExit("final mode needs --epochs N (the best epoch from tune mode)")
-
-    torch.manual_seed(42)
-    np.random.seed(42)
+        raise SystemExit("final mode needs --epochs N (the median best epoch from tune mode)")
 
     train_end, val_end = SPLITS[args.mode]
     df = clean_and_featurize(build_dataset())
@@ -56,59 +97,35 @@ def main():
 
     Xtr_s = scale(Xtr)
     ytr_s = ((ytr - m0) / s0).astype("float32")
-    loader = DataLoader(
-        TensorDataset(torch.from_numpy(Xtr_s), torch.from_numpy(ytr_s)),
-        batch_size=BATCH, shuffle=True,
-    )
-
-    model = LSTMForecaster(n_features=Xtr.shape[-1], out_len=OUT_LEN)
-    opt = torch.optim.Adam(model.parameters(), lr=LR, weight_decay=1e-4)
-    loss_fn = nn.L1Loss()
-
-    max_epochs = EPOCHS if tuning else args.epochs
-    best_val, best_epoch, bad, best_state = float("inf"), 0, 0, None
     Xva_s = scale(Xva) if tuning else None
 
-    for epoch in range(1, max_epochs + 1):
-        model.train()
-        total = 0.0
-        for xb, yb in loader:
-            opt.zero_grad()
-            loss = loss_fn(model(xb), yb)
-            loss.backward()
-            nn.utils.clip_grad_norm_(model.parameters(), 1.0)
-            opt.step()
-            total += loss.item() * len(xb)
-        msg = f"epoch {epoch:2} | train loss {total / len(loader.dataset):.3f}"
-
+    models, best_epochs = [], []
+    for seed in range(args.seeds):
         if tuning:
-            val_mae = np.abs(predict(model, Xva_s, m0, s0) - yva).mean()
-            print(msg + f" | val MAE {val_mae:.2f}")
-            if val_mae < best_val:
-                best_val, best_epoch, bad = val_mae, epoch, 0
-                best_state = {k: v.clone() for k, v in model.state_dict().items()}
-            else:
-                bad += 1
-                if bad >= PATIENCE:
-                    print("early stopping")
-                    break
+            model, be = train_one(seed, Xtr_s, ytr_s, EPOCHS, val=(Xva_s, yva, m0, s0))
+            best_epochs.append(be)
+            print(f"seed {seed}: best epoch {be}")
         else:
-            print(msg)
+            model, _ = train_one(seed, Xtr_s, ytr_s, args.epochs)
+            print(f"seed {seed}: trained {args.epochs} epochs")
+        models.append(model)
 
     (ROOT / "models").mkdir(exist_ok=True)
-    if tuning:
-        model.load_state_dict(best_state)
-        torch.save(best_state, ROOT / "models" / "lstm_tune.pt")
-        print(f"\nBest epoch: {best_epoch}  (final run: --mode final --epochs {best_epoch})")
-        evals = [("val", Xva, yva)]
-    else:
-        torch.save(model.state_dict(), ROOT / "models" / "lstm.pt")
-        evals = [("test", Xte, yte)]
+    for k, m in enumerate(models):
+        torch.save(m.state_dict(), ROOT / "models" / f"{args.mode}_seed{k}.pt")
 
-    print("\nSplit | Persistence MAE | LSTM MAE")
-    for name, Xr, ys in evals:
-        lstm = np.abs(predict(model, scale(Xr), m0, s0) - ys).mean()
-        print(f"{name:5} | {persistence_mae(Xr, ys):15.2f} | {lstm:8.2f}")
+    if tuning:
+        singles = [np.abs(predict(m, Xva_s, m0, s0) - yva).mean() for m in models]
+        ens = np.abs(ensemble_predict(models, Xva_s, m0, s0) - yva).mean()
+        print("\nPer-seed val MAE:", [round(float(s), 2) for s in singles])
+        print(f"Persistence val MAE: {persistence_mae(Xva, yva):.2f}")
+        print(f"Ensemble val MAE:    {ens:.2f}")
+        n = int(np.median(best_epochs))
+        print(f"\nMedian best epoch: {n}  (final run: --mode final --epochs {n})")
+    else:
+        ens = np.abs(ensemble_predict(models, scale(Xte), m0, s0) - yte).mean()
+        print(f"\nTEST persistence MAE: {persistence_mae(Xte, yte):.2f}")
+        print(f"TEST ensemble MAE:    {ens:.2f}")
 
 
 if __name__ == "__main__":

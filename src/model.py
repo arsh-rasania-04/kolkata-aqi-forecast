@@ -10,6 +10,9 @@ class LSTMForecaster(nn.Module):
         self.lstm = nn.LSTM(n_features, hidden, layers,
                             batch_first=True, dropout=dropout)
         self.head = nn.Linear(hidden, out_len)
+        # start exactly at the persistence forecast; the model only moves away if it helps
+        nn.init.zeros_(self.head.weight)
+        nn.init.zeros_(self.head.bias)
 
     def forward(self, x):
         out, _ = self.lstm(x)
