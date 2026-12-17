@@ -1,7 +1,29 @@
 import pandas as pd
+import numpy as np
 from ingest_aqi import load_all
 from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
+
+def clean_and_featurize(df, max_gap=6):
+    df = df.copy().set_index("time")
+
+    # sirf chhote gaps fill karo; lambe gaps NaN rehne do
+    is_na = df["aqi"].isna()
+    grp = (is_na != is_na.shift()).cumsum()
+    gap_len = is_na.groupby(grp).transform("sum")
+    fillable = is_na & (gap_len <= max_gap)
+    interp = df["aqi"].interpolate(method="time")
+    df["aqi_clean"] = df["aqi"].where(~fillable, interp)
+
+    # circular features
+    df["hour_sin"] = np.sin(2 * np.pi * df.index.hour / 24)
+    df["hour_cos"] = np.cos(2 * np.pi * df.index.hour / 24)
+    df["doy_sin"] = np.sin(2 * np.pi * df.index.dayofyear / 365.25)
+    df["doy_cos"] = np.cos(2 * np.pi * df.index.dayofyear / 365.25)
+    rad = np.deg2rad(df["wind_direction_10m"])
+    df["wind_dir_sin"], df["wind_dir_cos"] = np.sin(rad), np.cos(rad)
+    df = df.drop(columns=["wind_direction_10m"])
+    return df
 
 def build_dataset():
     aqi = load_all()
