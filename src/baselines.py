@@ -31,7 +31,7 @@ def main():
     scale = lambda a: apply_scaler(a, mean, std).astype("float32")
 
     models = []
-    for path in sorted((ROOT / "models").glob("final_seed*.pt")):
+    for path in sorted((ROOT / "artifacts").glob("final_seed*.pt")):
         m = LSTMForecaster(n_features=Xtr.shape[-1], out_len=OUT_LEN)
         m.load_state_dict(torch.load(path))
         models.append(m)

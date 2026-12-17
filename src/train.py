@@ -110,9 +110,13 @@ def main():
             print(f"seed {seed}: trained {args.epochs} epochs")
         models.append(model)
 
-    (ROOT / "models").mkdir(exist_ok=True)
+        # final-mode models are the ones we deploy, so they go to artifacts/ (committed to git)
+    out_dir = ROOT / ("artifacts" if args.mode == "final" else "models")
+    out_dir.mkdir(exist_ok=True)
     for k, m in enumerate(models):
-        torch.save(m.state_dict(), ROOT / "models" / f"{args.mode}_seed{k}.pt")
+        torch.save(m.state_dict(), out_dir / f"{args.mode}_seed{k}.pt")
+    if args.mode == "final":
+        np.savez(out_dir / "scaler.npz", mean=mean, std=std)
 
     if tuning:
         singles = [np.abs(predict(m, Xva_s, m0, s0) - yva).mean() for m in models]
