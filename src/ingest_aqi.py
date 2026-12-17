@@ -2,7 +2,8 @@ import re
 from pathlib import Path
 import pandas as pd
 
-RAW = Path("data/raw")
+ROOT = Path(__file__).resolve().parent.parent
+RAW = ROOT / "data" / "raw"
 PATTERN = re.compile(r"Site_(\d+)_(.+?)_Kolkata.*?_([A-Za-z]+)_(\d{4})_Hourly")
 
 def parse_file(path):
@@ -31,7 +32,7 @@ def load_all():
 
 if __name__ == "__main__":
     df = load_all()
-    df.to_csv("data/raw/aqi_long.csv", index=False)
+    df.to_csv(RAW / "aqi_long.csv", index=False)
     print(df.shape)
     print(df.head())
     print("Missing:", df["aqi"].isna().sum(), "/", len(df))
