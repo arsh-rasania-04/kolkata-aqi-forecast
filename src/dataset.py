@@ -51,7 +51,7 @@ if __name__ == "__main__":
     print("Total windows:", X.shape, y.shape)
 
     # smoke-test dates for 2022-only data; change once 2023-24 is added
-    train, val, test = split_by_time(X, y, t, "2022-10-01", "2022-11-15")
+    train, val, test = split_by_time(X, y, t, "2024-01-01", "2024-09-01")
     for name, (Xs, ys) in zip(["train", "val", "test"], [train, val, test]):
         # persistence baseline: repeat the last observed AQI for 24 hours
         pred = np.repeat(Xs[:, -1:, 0], OUT_LEN, axis=1)

@@ -39,15 +39,15 @@ def main():
             loss="absolute_error", max_iter=300, learning_rate=0.05,
             max_depth=4, early_stopping=False, random_state=42,
         )
-        m.fit(tabular(Xtr), ytr[:, h - 1])
+        m.fit(tabular(Xtr), ytr[:, h - 1] - Xtr[:, -1, 0])  # learn the change, not the level
         gbm[h] = m
 
-    for name, Xr, ys in [("VAL", Xva, yva), ("TEST", Xte, yte)]:
+    for name, Xr, ys in [("TEST", Xte, yte)]:
         lstm_pred = predict(lstm, scale(Xr), m0, s0)
         print(f"\n{name}: horizon | persistence | GBM | LSTM")
         for h in HORIZONS:
             p = np.abs(Xr[:, -1, 0] - ys[:, h - 1]).mean()
-            g = np.abs(gbm[h].predict(tabular(Xr)) - ys[:, h - 1]).mean()
+            g = np.abs(gbm[h].predict(tabular(Xr)) + Xr[:, -1, 0] - ys[:, h - 1]).mean()
             l = np.abs(lstm_pred[:, h - 1] - ys[:, h - 1]).mean()
             print(f"{h:>3}h | {p:11.2f} | {g:5.2f} | {l:5.2f}")
 

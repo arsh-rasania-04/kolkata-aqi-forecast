@@ -1,3 +1,4 @@
+import argparse
 from pathlib import Path
 import numpy as np
 import torch
@@ -9,7 +10,11 @@ from dataset import make_windows, split_by_time, fit_scaler, apply_scaler, OUT_L
 from model import LSTMForecaster
 
 ROOT = Path(__file__).resolve().parent.parent
-TRAIN_END, VAL_END = "2023-09-01", "2023-12-01"  # update when 2023-24 data is added
+SPLITS = {
+    "tune": ("2024-09-01", "2025-01-01"),   # train: 2022 to Aug 2024, val: Sep-Dec 2024
+    "final": ("2025-09-01", "2025-09-01"),  # train: everything before Sep 2025, test: Sep 2025 onward
+}
+TRAIN_END, VAL_END = SPLITS["final"]        # baselines.py imports these
 EPOCHS, PATIENCE, BATCH, LR = 40, 6, 64, 1e-3
 
 
@@ -28,33 +33,43 @@ def persistence_mae(X_raw, y):
 
 
 def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--mode", choices=["tune", "final"], default="tune")
+    ap.add_argument("--epochs", type=int, default=None,
+                    help="fixed epoch count for final mode (best epoch from tune)")
+    args = ap.parse_args()
+    tuning = args.mode == "tune"
+    if not tuning and args.epochs is None:
+        raise SystemExit("final mode needs --epochs N (the best epoch from tune mode)")
+
     torch.manual_seed(42)
     np.random.seed(42)
 
+    train_end, val_end = SPLITS[args.mode]
     df = clean_and_featurize(build_dataset())
     X, y, t = make_windows(df)
-    (Xtr, ytr), (Xva, yva), (Xte, yte) = split_by_time(X, y, t, TRAIN_END, VAL_END)
+    (Xtr, ytr), (Xva, yva), (Xte, yte) = split_by_time(X, y, t, train_end, val_end)
 
     mean, std = fit_scaler(Xtr)
     m0, s0 = mean[0], std[0]  # aqi_clean is feature 0 and also the target
+    scale = lambda a: apply_scaler(a, mean, std).astype("float32")
 
-    def scale(a):
-        return apply_scaler(a, mean, std).astype("float32")
-
-    Xtr_s, Xva_s, Xte_s = scale(Xtr), scale(Xva), scale(Xte)
+    Xtr_s = scale(Xtr)
     ytr_s = ((ytr - m0) / s0).astype("float32")
-
     loader = DataLoader(
         TensorDataset(torch.from_numpy(Xtr_s), torch.from_numpy(ytr_s)),
-        batch_size=BATCH, shuffle=True,  # shuffling windows is fine, the split is already by time
+        batch_size=BATCH, shuffle=True,
     )
 
     model = LSTMForecaster(n_features=Xtr.shape[-1], out_len=OUT_LEN)
     opt = torch.optim.Adam(model.parameters(), lr=LR, weight_decay=1e-4)
-    loss_fn = nn.L1Loss()  # optimizes MAE directly
+    loss_fn = nn.L1Loss()
 
-    best_val, bad, best_state = float("inf"), 0, None
-    for epoch in range(1, EPOCHS + 1):
+    max_epochs = EPOCHS if tuning else args.epochs
+    best_val, best_epoch, bad, best_state = float("inf"), 0, 0, None
+    Xva_s = scale(Xva) if tuning else None
+
+    for epoch in range(1, max_epochs + 1):
         model.train()
         total = 0.0
         for xb, yb in loader:
@@ -64,27 +79,35 @@ def main():
             nn.utils.clip_grad_norm_(model.parameters(), 1.0)
             opt.step()
             total += loss.item() * len(xb)
+        msg = f"epoch {epoch:2} | train loss {total / len(loader.dataset):.3f}"
 
-        val_mae = np.abs(predict(model, Xva_s, m0, s0) - yva).mean()
-        print(f"epoch {epoch:2} | train loss {total / len(loader.dataset):.3f} "
-              f"| val MAE {val_mae:.2f}")
-
-        if val_mae < best_val:
-            best_val, bad = val_mae, 0
-            best_state = {k: v.clone() for k, v in model.state_dict().items()}
+        if tuning:
+            val_mae = np.abs(predict(model, Xva_s, m0, s0) - yva).mean()
+            print(msg + f" | val MAE {val_mae:.2f}")
+            if val_mae < best_val:
+                best_val, best_epoch, bad = val_mae, epoch, 0
+                best_state = {k: v.clone() for k, v in model.state_dict().items()}
+            else:
+                bad += 1
+                if bad >= PATIENCE:
+                    print("early stopping")
+                    break
         else:
-            bad += 1
-            if bad >= PATIENCE:
-                print("early stopping")
-                break
+            print(msg)
 
-    model.load_state_dict(best_state)
     (ROOT / "models").mkdir(exist_ok=True)
-    torch.save(best_state, ROOT / "models" / "lstm.pt")
+    if tuning:
+        model.load_state_dict(best_state)
+        torch.save(best_state, ROOT / "models" / "lstm_tune.pt")
+        print(f"\nBest epoch: {best_epoch}  (final run: --mode final --epochs {best_epoch})")
+        evals = [("val", Xva, yva)]
+    else:
+        torch.save(model.state_dict(), ROOT / "models" / "lstm.pt")
+        evals = [("test", Xte, yte)]
 
     print("\nSplit | Persistence MAE | LSTM MAE")
-    for name, Xr, Xs, ys in [("val", Xva, Xva_s, yva), ("test", Xte, Xte_s, yte)]:
-        lstm = np.abs(predict(model, Xs, m0, s0) - ys).mean()
+    for name, Xr, ys in evals:
+        lstm = np.abs(predict(model, scale(Xr), m0, s0) - ys).mean()
         print(f"{name:5} | {persistence_mae(Xr, ys):15.2f} | {lstm:8.2f}")
 
 
