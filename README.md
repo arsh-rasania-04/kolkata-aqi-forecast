@@ -1,4 +1,5 @@
 # Kolkata AQI Forecaster
+![CI](https://github.com/arsh-rasania-04/kolkata-aqi-forecast/actions/workflows/ci.yml/badge.svg)
 
 24-hour AQI forecasting for Kolkata (Victoria Memorial station) with an LSTM ensemble,
 served through a Streamlit dashboard.
