@@ -65,7 +65,7 @@ api/main.py FastAPI service (/forecast, /valid_times, /health, /meta)
 app/ Streamlit dashboard
 artifacts/ deployed model weights and scaler
 deploy_data/ replay data used by the dashboard
-Dockerfile container for the API
+Dockerfile      container for the API (written but not yet tested)
 
 
 ## Run locally
