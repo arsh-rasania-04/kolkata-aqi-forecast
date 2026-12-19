@@ -59,4 +59,34 @@ the gain as suggestive, not proven. On individual windows the model often loses 
 - Forecast is a smooth trend; it does not capture sudden spikes
 
 ## Project structure
+src/ ingest, features, windows, model, training, baselines, prediction
+api/main.py FastAPI service (/forecast, /valid_times, /health, /meta)
+app/ Streamlit dashboard
+artifacts/ deployed model weights and scaler
+deploy_data/ replay data used by the dashboard
+Dockerfile container for the API
 
+
+## Run locally
+
+````bash
+pip install -r requirements-dev.txt
+streamlit run app/streamlit_app.py        # dashboard
+uvicorn api.main:app --reload             # API
+````
+
+Retrain (needs the raw CPCB xlsx files in `data/raw/`):
+
+````bash
+python src/train.py --mode tune
+python src/train.py --mode final --epochs 1
+python src/baselines.py
+````
+
+## Possible next steps
+
+- Live ingestion (e.g. OpenAQ) instead of replay
+- More stations
+- Future weather forecasts as model input
+- Prediction intervals via quantile loss
+- CI with tests and scheduled retraining
